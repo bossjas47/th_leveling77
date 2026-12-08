@@ -24,11 +24,30 @@ interface Ent {
   moving: boolean;
 }
 
-interface Fx { obj: THREE.Object3D; age: number; ttl: number; step: (k: number, obj: THREE.Object3D) => void }
+interface Fx { obj: THREE.Object3D; age: number; ttl: number; step: (k: number, obj: THREE.Object3D) => void; end?: () => void }
 
 const loader = new GLTFLoader().setMeshoptDecoder(MeshoptDecoder); // files from `npm run optimize` are meshopt-compressed
 const textures = new THREE.TextureLoader();
 const models = new Map<ModelKind, Promise<{ scene: THREE.Object3D; clips: THREE.AnimationClip[] } | null>>();
+
+export interface SheetDef { url: string; frames: number; columns: number; frameW: number; frameH: number; fps: number }
+export const SHEETS = {
+  // explosions/plasma-explosion from pixelfx, recoloured violet. The outer ring is about 0.42 of the frame width.
+  shadowBurst: { url: '/fx/shadow_burst.webp', frames: 52, columns: 7, frameW: 224, frameH: 200, fps: 30 },
+} satisfies Record<string, SheetDef>;
+
+const sheets = new Map<string, THREE.Texture>();
+function sheetTexture(sheet: SheetDef): THREE.Texture {
+  let tex = sheets.get(sheet.url);
+  if (!tex) {
+    tex = textures.load(sheet.url);
+    tex.colorSpace = THREE.SRGBColorSpace;
+    tex.magFilter = tex.minFilter = THREE.NearestFilter; // keep the pixels crisp
+    tex.generateMipmaps = false;
+    sheets.set(sheet.url, tex);
+  }
+  return tex;
+}
 
 /** Resolves to null when the file is missing, so callers keep the placeholder shape. */
 function loadModel(kind: ModelKind) {
@@ -125,6 +144,7 @@ export class World {
     this.ring.visible = false;
     this.scene.add(this.ring);
 
+    Object.values(SHEETS).forEach(sheetTexture); // start downloading effect sheets
     addEventListener('resize', () => this.resize());
     this.resize();
   }
@@ -387,9 +407,9 @@ export class World {
 
   // ---------- effects ----------
 
-  private addFx(obj: THREE.Object3D, ttl: number, step: Fx['step']) {
+  private addFx(obj: THREE.Object3D, ttl: number, step: Fx['step'], end?: () => void) {
     this.scene.add(obj);
-    this.fx.push({ obj, age: 0, ttl, step });
+    this.fx.push({ obj, age: 0, ttl, step, end });
   }
 
   floatText(id: string, text: string, color: string, size = 0.5) {
@@ -421,6 +441,24 @@ export class World {
     });
   }
 
+  /** Plays a sprite-sheet effect (made with pixelfx) as a camera-facing picture centred on a floor point. */
+  playSheet(sheet: SheetDef, x: number, z: number, worldWidth: number) {
+    const base = sheetTexture(sheet);
+    if (!base.image) return; // still downloading
+    const tex = base.clone(); // own frame offset, same pixels
+    tex.needsUpdate = true;
+    const rows = Math.ceil(sheet.frames / sheet.columns);
+    tex.repeat.set(1 / sheet.columns, 1 / rows);
+    const s = new THREE.Sprite(new THREE.SpriteMaterial({ map: tex, transparent: true, depthTest: false }));
+    s.scale.set(worldWidth, (worldWidth * sheet.frameH) / sheet.frameW, 1);
+    s.position.set(x, 0, z);
+    s.renderOrder = 8;
+    this.addFx(s, sheet.frames / sheet.fps, (k) => {
+      const f = Math.min(sheet.frames - 1, Math.floor(k * sheet.frames));
+      tex.offset.set((f % sheet.columns) / sheet.columns, 1 - (Math.floor(f / sheet.columns) + 1) / rows);
+    }, () => tex.dispose());
+  }
+
   // ---------- per frame ----------
 
   update(dt: number, focusId: string | null) {
@@ -440,6 +478,7 @@ export class World {
       const f = this.fx[i];
       f.age += dt;
       if (f.age >= f.ttl) {
+        f.end?.();
         this.scene.remove(f.obj);
         this.fx.splice(i, 1);
       } else f.step(f.age / f.ttl, f.obj);

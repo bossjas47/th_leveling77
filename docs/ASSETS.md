@@ -98,3 +98,15 @@ bold outlines, stylized low-poly game asset, neutral grey background
 ```
 
 สร้างผังใหม่หลังแก้แผนที่: เปิด `npm run dev:client` แล้วรัน `node tools/guide.cjs <mapId> docs/guides/<mapId>.png`
+
+## เอฟเฟกต์ (pixelfx)
+
+เอฟเฟกต์สกิลเป็นแผ่นสไปรต์พิกเซลอาร์ตที่สร้างด้วยโค้ดจาก [pixelfx](https://github.com/patch-gg/pixelfx) (MIT) ไม่มีค่าปั้น ไฟล์อยู่ที่ `client/public/fx/` และลงทะเบียนใน `SHEETS` ของ `client/src/scene.ts`
+
+`shadow_burst.webp` สร้างจาก `explosions/plasma-explosion` ย้อมสีม่วง:
+
+```bash
+node tools/render.mjs explosions/plasma-explosion --sheet --opts '{"palette":["#0a0418","#22104a","#4a1f9a","#7a3df0","#b07cff","#e2ccff","#ffffff"],"accent":["#1a0830","#5a1fb0","#a04dff","#d9a8ff","#ffffff"]}'
+```
+
+แล้วแปลง PNG เป็น WebP แบบ lossless

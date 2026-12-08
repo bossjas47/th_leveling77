@@ -4,7 +4,7 @@ import {
   MAPS, MOBS, PLAYER_HEIGHT, SERVER_PORT, SKILL, STAT_KEYS, moveStep,
   type AoeMessage, type ChatMessage, type HitMessage, type MapDef, type MapId, type MeMessage, type MobKind, type StatKey, type TravelMessage,
 } from '../../shared/src/index.ts';
-import { World } from './scene.ts';
+import { SHEETS, World } from './scene.ts';
 
 const SERVER = import.meta.env.VITE_SERVER_URL || `${location.protocol}//${location.hostname}:${SERVER_PORT}`;
 const TOKEN_KEY = 'tl_token';
@@ -96,7 +96,11 @@ async function join(id: MapId) {
     const mine = m.id === r.sessionId;
     world.floatText(m.id, `${m.crit ? 'CRIT ' : ''}${m.dmg}`, mine ? '#ff6b6b' : m.crit ? '#ffd36b' : '#ffffff', m.crit ? 0.7 : 0.5);
   });
-  r.onMessage('aoe', (m: AoeMessage) => world.telegraph(m.x, m.z, m.r, m.ms, m.hostile));
+  r.onMessage('aoe', (m: AoeMessage) => {
+    world.telegraph(m.x, m.z, m.r, m.ms, m.hostile);
+    // Player skills explode when they land; sized so the blast's outer ring matches the damage radius.
+    if (!m.hostile) setTimeout(() => room === r && world.playSheet(SHEETS.shadowBurst, m.x, m.z, m.r / 0.42), m.ms);
+  });
   r.onMessage('levelup', (m: { id: string }) => world.floatText(m.id, 'LEVEL UP!', '#ffd36b', 0.8));
   r.onMessage('chat', addChat);
   r.onMessage('travel', async (m: TravelMessage) => {
