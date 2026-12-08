@@ -67,18 +67,18 @@ function flatSprite(color: number, w: number, h: number): THREE.Sprite {
   return s;
 }
 
-function drawGrid(map: MapDef, debug: boolean): THREE.CanvasTexture {
+function drawGrid(map: MapDef, debug: boolean, guide = false): THREE.CanvasTexture {
   const c = document.createElement('canvas');
   c.width = map.w * TILE_PX;
   c.height = map.h * TILE_PX;
   const g = c.getContext('2d')!;
-  const floor = map.safe ? ['#2b2d3a', '#30323f'] : ['#1d1830', '#221c38'];
+  const floor = guide ? ['#d9d9d9', '#cfcfcf'] : map.safe ? ['#2b2d3a', '#30323f'] : ['#1d1830', '#221c38'];
   map.rows.forEach((row, z) => [...row].forEach((ch, x) => {
     if (debug) {
       if (ch !== '#') return;
       g.fillStyle = 'rgba(255,60,60,.45)';
     } else if (ch === 'G' || ch === 'X') g.fillStyle = '#7a4dff';
-    else g.fillStyle = ch === '#' ? '#0d0b18' : floor[(x + z) % 2];
+    else g.fillStyle = ch === '#' ? (guide ? '#6b6b6b' : '#0d0b18') : floor[(x + z) % 2];
     g.fillRect(x * TILE_PX, z * TILE_PX, TILE_PX, TILE_PX);
   }));
   const tex = new THREE.CanvasTexture(c);
@@ -139,7 +139,33 @@ export class World {
 
   // ---------- map ----------
 
-  loadMap(map: MapDef) {
+  /**
+   * Dev tool: draws the whole map in plain colours as a layout guide for painting background art,
+   * and returns the picture plus the numbers that place a picture of this framing in MAP_ART.
+   */
+  renderGuide(map: MapDef, ppu: number) {
+    const wallH = 1.4;
+    this.loadMap(map, true);
+    this.scene.background = new THREE.Color(0xffffff);
+    const xs: number[] = [], ys: number[] = [];
+    for (const x of [0, map.w]) for (const z of [0, map.h]) for (const y of [0, wallH]) {
+      const p = new THREE.Vector3(x, y, z);
+      xs.push(p.dot(this.right));
+      ys.push(p.dot(this.up));
+    }
+    const pad = 0.5;
+    const minX = Math.min(...xs) - pad, maxX = Math.max(...xs) + pad, minY = Math.min(...ys) - pad, maxY = Math.max(...ys) + pad;
+    const w = Math.round((maxX - minX) * ppu), h = Math.round((maxY - minY) * ppu);
+    this.renderer.setPixelRatio(1);
+    this.renderer.setSize(w, h, false);
+    Object.assign(this.camera, { left: minX, right: maxX, top: maxY, bottom: minY });
+    this.camera.updateProjectionMatrix();
+    this.camera.position.copy(this.fwd).multiplyScalar(-60);
+    this.renderer.render(this.scene, this.camera);
+    return { png: this.renderer.domElement.toDataURL('image/png'), width: w, height: h, pixelsPerUnit: ppu, originX: -minX * ppu, originY: maxY * ppu };
+  }
+
+  loadMap(map: MapDef, guide = false) {
     this.mapGroup.clear();
     this.ents.forEach((e) => this.scene.remove(e.group));
     this.ents.clear();
@@ -157,7 +183,7 @@ export class World {
     this.debugGrid.visible = false;
     this.mapGroup.add(this.debugGrid);
 
-    const art = MAP_ART[map.id];
+    const art = guide ? undefined : MAP_ART[map.id];
     if (art) {
       textures.load(art.background, (tex) => this.mapGroup.add(this.backgroundQuad(tex, art.pixelsPerUnit, art.originX, art.originY)));
       art.occluders?.forEach((o) => textures.load(o.image, (tex) => this.mapGroup.add(this.occluder(tex, art.pixelsPerUnit, o.x, o.z))));
@@ -165,11 +191,11 @@ export class World {
     }
 
     // Placeholder look: checkered floor and plain blocks for walls.
-    this.mapGroup.add(flat(drawGrid(map, false), 0));
+    this.mapGroup.add(flat(drawGrid(map, false, guide), 0));
     const cells: [number, number][] = [];
     map.rows.forEach((row, z) => [...row].forEach((ch, x) => ch === '#' && cells.push([x, z])));
-    const wallH = map.safe ? 2.4 : 1.4;
-    const walls = new THREE.InstancedMesh(new THREE.BoxGeometry(1, wallH, 1), new THREE.MeshToonMaterial({ color: map.safe ? 0x4a4f6a : 0x3a2d5c }), cells.length);
+    const wallH = guide ? 1.4 : map.safe ? 2.4 : 1.4;
+    const walls = new THREE.InstancedMesh(new THREE.BoxGeometry(1, wallH, 1), new THREE.MeshToonMaterial({ color: guide ? 0x6b6b6b : map.safe ? 0x4a4f6a : 0x3a2d5c }), cells.length);
     const m4 = new THREE.Matrix4();
     cells.forEach(([x, z], i) => walls.setMatrixAt(i, m4.makeTranslation(x + 0.5, wallH / 2, z + 0.5)));
     this.mapGroup.add(walls);

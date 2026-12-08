@@ -86,3 +86,15 @@ bold outlines, stylized low-poly game asset, neutral grey background
 ```
 
 ช่อง negative_prompt (แยกช่อง อย่าพิมพ์ต่อท้าย prompt): `hand, character, base, pedestal, stand, scabbard, text`
+
+## ภาพผังนำ (layout guide)
+
+`docs/guides/gate_e.png` และ `docs/guides/bangkok.png` คือผังของแต่ละแผนที่จากมุมกล้องของเกม ใช้เป็นภาพอ้างอิงตอนเจนภาพฉาก (image-to-image) เพื่อให้กำแพงในภาพตรงกับกำแพงในเกม
+
+ภาพที่เจนโดยคงกรอบภาพเดิมของผัง ใช้ค่าวางตำแหน่งนี้ใน `MAP_ART` (ทั้งสองแผนที่เท่ากัน) แล้วคูณทั้งสามค่าด้วย `ความกว้างภาพที่ได้ ÷ 1813`:
+
+```ts
+{ pixelsPerUnit: 48, originX: 702.8, originY: 82.2 }
+```
+
+สร้างผังใหม่หลังแก้แผนที่: เปิด `npm run dev:client` แล้วรัน `node tools/guide.cjs <mapId> docs/guides/<mapId>.png`

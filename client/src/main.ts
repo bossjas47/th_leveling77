@@ -314,6 +314,9 @@ function frame(now: number) {
   world.update(dt, r?.sessionId ?? null);
   requestAnimationFrame(frame);
 }
-requestAnimationFrame(frame);
+// Dev tool: /?guide=gate_e draws that map's layout guide instead of starting the game (see tools/guide.cjs).
+const guideMap = MAPS[new URLSearchParams(location.search).get('guide') as MapId];
+if (guideMap) (window as any).__guide = world.renderGuide(guideMap, 48);
+else requestAnimationFrame(frame);
 
-if (localStorage.getItem(TOKEN_KEY)) void start(async () => localStorage.getItem(TOKEN_KEY)!, $('login-err'));
+if (!guideMap && localStorage.getItem(TOKEN_KEY)) void start(async () => localStorage.getItem(TOKEN_KEY)!, $('login-err'));
