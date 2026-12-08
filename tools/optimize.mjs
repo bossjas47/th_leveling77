@@ -6,6 +6,7 @@ import { NodeIO } from '@gltf-transform/core';
 import { ALL_EXTENSIONS } from '@gltf-transform/extensions';
 import { dedup, meshopt, prune, simplify, textureCompress, weld } from '@gltf-transform/functions';
 import { MeshoptDecoder, MeshoptEncoder, MeshoptSimplifier } from 'meshoptimizer';
+import draco3d from 'draco3dgltf';
 import sharp from 'sharp';
 
 const [input, name, ...rest] = process.argv.slice(2);
@@ -19,7 +20,10 @@ const texSize = flag('tex', 512);
 const output = new URL(`../client/public/models/${name}.glb`, import.meta.url).pathname;
 
 await Promise.all([MeshoptDecoder.ready, MeshoptEncoder.ready, MeshoptSimplifier.ready]);
-const io = new NodeIO().registerExtensions(ALL_EXTENSIONS).registerDependencies({ 'meshopt.decoder': MeshoptDecoder, 'meshopt.encoder': MeshoptEncoder });
+// Inputs may already be compressed (Tripo's `compress` option), so both decoders are registered.
+const io = new NodeIO().registerExtensions(ALL_EXTENSIONS).registerDependencies({
+  'meshopt.decoder': MeshoptDecoder, 'meshopt.encoder': MeshoptEncoder, 'draco3d.decoder': await draco3d.createDecoderModule(),
+});
 const doc = await io.read(input);
 
 const countTris = () => doc.getRoot().listMeshes().flatMap((m) => m.listPrimitives())
