@@ -179,7 +179,7 @@ export class MapRoom extends Room {
       if (mob && p.attackCd <= 0 && dist(me, mob) <= ATTACK_RANGE) {
         p.attackCd = attackCooldownOf(p.acc.char);
         const crit = Math.random() < critChanceOf(p.acc.char);
-        this.damageMob(p.target, attackOf(p.acc.char) * (crit ? 2 : 1), id, crit);
+        this.damageMob(p.target, attackOf(p.acc.char) * (crit ? 2 : 1), id, crit, true);
       }
     });
 
@@ -228,7 +228,7 @@ export class MapRoom extends Room {
     }
     if (d <= MOB_ATTACK_RANGE && m.attackCd <= 0) {
       m.attackCd = MOB_ATTACK_COOLDOWN;
-      this.damagePlayer(m.target, def.atk);
+      this.damagePlayer(m.target, def.atk, id);
     }
     if (def.slam && this.now >= m.nextSlamAt) {
       m.nextSlamAt = this.now + def.slam.everyMs;
@@ -251,16 +251,16 @@ export class MapRoom extends Room {
 
   addAoe(a: Aoe) {
     this.aoes.push(a);
-    this.broadcast('aoe', { x: a.x, z: a.z, r: a.r, ms: a.at - this.now, hostile: a.hostile } satisfies AoeMessage);
+    this.broadcast('aoe', { x: a.x, z: a.z, r: a.r, ms: a.at - this.now, hostile: a.hostile, by: a.by } satisfies AoeMessage);
   }
 
-  damageMob(id: string, dmg: number, by: string, crit = false) {
+  damageMob(id: string, dmg: number, by: string, crit = false, melee = false) {
     const mob = this.state.mobs.get(id);
     const m = this.mobRt.get(id);
     if (!mob || !m) return;
     mob.hp -= dmg;
     m.target = by;
-    this.broadcast('hit', { id, dmg, crit } satisfies HitMessage);
+    this.broadcast('hit', { id, dmg, crit, by: melee ? by : undefined } satisfies HitMessage);
     if (mob.hp > 0) return;
     this.state.mobs.delete(id);
     m.respawnAt = this.now + MOBS[m.kind].respawnMs;
@@ -268,12 +268,12 @@ export class MapRoom extends Room {
     if (killer) this.gainExp(killer, MOBS[m.kind].exp);
   }
 
-  damagePlayer(id: string, dmg: number) {
+  damagePlayer(id: string, dmg: number, by?: string) {
     const me = this.state.players.get(id);
     const p = this.rt.get(id);
     if (!me || !p || p.leaving) return;
     me.hp -= dmg;
-    this.broadcast('hit', { id, dmg } satisfies HitMessage);
+    this.broadcast('hit', { id, dmg, by } satisfies HitMessage);
     if (me.hp <= 0) this.travel(p, { map: 'bangkok', dead: true });
   }
 

@@ -177,7 +177,8 @@ export interface MeMessage {
   expNext: number;
   speed: number;
 }
-export interface HitMessage { id: string; dmg: number; crit?: boolean }
-export interface AoeMessage { x: number; z: number; r: number; ms: number; hostile: boolean }
+/** `by` is set for a melee swing, so clients can play the attacker's swing. */
+export interface HitMessage { id: string; dmg: number; crit?: boolean; by?: string }
+export interface AoeMessage { x: number; z: number; r: number; ms: number; hostile: boolean; by: string }
 export interface ChatMessage { name: string; text: string; world: boolean }
 export interface TravelMessage { map: MapId; dead?: boolean }

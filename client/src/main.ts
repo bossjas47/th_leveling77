@@ -94,10 +94,13 @@ async function join(id: MapId) {
   });
   r.onMessage('hit', (m: HitMessage) => {
     const mine = m.id === r.sessionId;
+    if (m.by) world.attack(m.by, m.id);
+    world.hurt(m.id);
     world.floatText(m.id, `${m.crit ? 'CRIT ' : ''}${m.dmg}`, mine ? '#ff6b6b' : m.crit ? '#ffd36b' : '#ffffff', m.crit ? 0.7 : 0.5);
   });
   r.onMessage('aoe', (m: AoeMessage) => {
     world.telegraph(m.x, m.z, m.r, m.ms, m.hostile);
+    world.cast(m.by, m.x, m.z);
     // Player skills explode when they land; sized so the blast's outer ring matches the damage radius.
     if (!m.hostile) setTimeout(() => room === r && world.playSheet(SHEETS.shadowBurst, m.x, m.z, m.r / 0.42), m.ms);
   });
@@ -270,7 +273,7 @@ function syncEntities(r: Room<any>) {
   r.state.players?.forEach((p: any, id: string) => {
     seen.add(id);
     const mine = id === r.sessionId;
-    if (!world.has(id)) world.add(id, 'player', `${p.name} Lv.${p.level}`, mine ? 0x4da3ff : 0x8f7bff, PLAYER_HEIGHT, p.x, p.z);
+    if (!world.has(id)) world.add(id, 'player', `${p.name} Lv.${p.level}`, mine ? 0x4da3ff : 0x8f7bff, PLAYER_HEIGHT, p.x, p.z, mine);
     if (mine) world.set(id, local.x, local.z, p.hp / p.maxHp, true);
     else world.set(id, p.x, p.z, p.hp / p.maxHp);
   });
@@ -280,7 +283,7 @@ function syncEntities(r: Room<any>) {
     if (!world.has(id)) world.add(id, m.kind, def.name, m.kind === 'goblin' ? 0x5fae4a : 0xb5482f, def.height, m.x, m.z);
     world.set(id, m.x, m.z, m.hp / m.maxHp);
   });
-  world.ids().forEach((id) => seen.has(id) || world.remove(id));
+  world.ids().forEach((id) => seen.has(id) || world.remove(id, true));
 }
 
 let last = performance.now();

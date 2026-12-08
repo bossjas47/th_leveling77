@@ -13,7 +13,20 @@ const TILE_PX = 32;
 
 interface Ent {
   group: THREE.Group;
+  pivot: THREE.Group; // turns to face the walking direction
+  pose: THREE.Group; // code-driven motion: bob, lean, lunge, flinch
   body: THREE.Object3D;
+  kind: ModelKind;
+  height: number;
+  self: boolean;
+  mats: THREE.Material[]; // this character's own copies, so a hit flash lights only it
+  lx: number;
+  lz: number;
+  walkAmt: number;
+  phase: number;
+  atk: number; // seconds into each motion; Infinity = not playing
+  hit: number;
+  cast: number;
   hpFill: THREE.Sprite;
   weapon?: THREE.Group;
   tx: number;
@@ -29,6 +42,41 @@ interface Fx { obj: THREE.Object3D; age: number; ttl: number; step: (k: number, 
 const loader = new GLTFLoader().setMeshoptDecoder(MeshoptDecoder); // files from `npm run optimize` are meshopt-compressed
 const textures = new THREE.TextureLoader();
 const models = new Map<ModelKind, Promise<{ scene: THREE.Object3D; clips: THREE.AnimationClip[] } | null>>();
+
+const ATK_S = 0.34, HIT_S = 0.28, CAST_S = 0.5;
+// [outline colour, colour of the shape shown through walls, outline thickness in world units]
+const LOOKS = { self: [0xd8f0ff, 0x4da3ff, 0.035], player: [0x9a8cff, 0x5a4cc0, 0.025], mob: [0x5a0d1c, 0x8a2a3a, 0.02] } as const;
+
+const shared = new Map<string, THREE.Material>();
+/** Outline: the mesh again, pushed out along its normals and showing only its back faces. */
+function outlineMaterial(color: number, t: number): THREE.Material {
+  const key = `o${color}:${t.toFixed(4)}`;
+  let m = shared.get(key);
+  if (!m) {
+    // Pushed back in depth so it shows around the body only, not along creases inside it.
+    m = new THREE.MeshBasicMaterial({ color, side: THREE.BackSide, polygonOffset: true, polygonOffsetFactor: 2, polygonOffsetUnits: 4000 });
+    m.onBeforeCompile = (sh) => {
+      sh.vertexShader = sh.vertexShader.replace('#include <begin_vertex>', `#include <begin_vertex>\ntransformed += normalize(normal) * ${t.toFixed(4)};`);
+    };
+    m.customProgramCacheKey = () => key;
+    shared.set(key, m);
+  }
+  return m;
+}
+/** Flat shape drawn only where something nearer (a wall) covers the character. */
+function ghostMaterial(color: number): THREE.Material {
+  const key = `g${color}`;
+  let m = shared.get(key);
+  if (!m) {
+    // Half see-through. The stencil lets each pixel be tinted once, however many faces overlap there.
+    m = new THREE.MeshBasicMaterial({
+      color, opacity: 0.5, blending: THREE.CustomBlending, depthFunc: THREE.GreaterDepth, depthWrite: false,
+      stencilWrite: true, stencilRef: 1, stencilFunc: THREE.NotEqualStencilFunc, stencilZPass: THREE.ReplaceStencilOp,
+    });
+    shared.set(key, m);
+  }
+  return m;
+}
 
 export interface SheetDef { url: string; frames: number; columns: number; frameW: number; frameH: number; fps: number }
 export const SHEETS = {
@@ -114,6 +162,7 @@ export class World {
   private debugGrid?: THREE.Mesh;
   private ents = new Map<string, Ent>();
   private fx: Fx[] = [];
+  private time = 0;
   private focus = new THREE.Vector3();
   private ring: THREE.Mesh;
   // Camera axes in world space; fixed because the camera never rotates.
@@ -122,7 +171,7 @@ export class World {
   private fwd = new THREE.Vector3();
 
   constructor(canvas: HTMLCanvasElement) {
-    this.renderer = new THREE.WebGLRenderer({ canvas, antialias: true });
+    this.renderer = new THREE.WebGLRenderer({ canvas, antialias: true, stencil: true });
     this.renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
     this.scene.background = new THREE.Color(0x0b0a14);
     this.scene.add(new THREE.HemisphereLight(0xe6e2ff, 0x4a4470, 1.8));
@@ -187,8 +236,7 @@ export class World {
 
   loadMap(map: MapDef, guide = false) {
     this.mapGroup.clear();
-    this.ents.forEach((e) => this.scene.remove(e.group));
-    this.ents.clear();
+    this.ids().forEach((id) => this.remove(id));
     this.fx.forEach((f) => this.scene.remove(f.obj));
     this.fx = [];
     this.ring.visible = false;
@@ -229,7 +277,9 @@ export class World {
     this.scene.background = new THREE.Color(0x0b0a14);
     this.mapGroup.add(flat(drawGrid(map, false, guide), 0));
     const wallH = guide ? 1.4 : map.safe ? 2.4 : 1.4;
-    this.mapGroup.add(wallBlocks(wallH, new THREE.MeshToonMaterial({ color: guide ? 0x6b6b6b : map.safe ? 0x4a4f6a : 0x3a2d5c })));
+    const walls = wallBlocks(wallH, new THREE.MeshToonMaterial({ color: guide ? 0x6b6b6b : map.safe ? 0x4a4f6a : 0x3a2d5c }));
+    walls.renderOrder = -1; // before the through-wall shapes of characters
+    this.mapGroup.add(walls);
   }
 
   toggleDebugGrid() {
@@ -278,7 +328,7 @@ export class World {
     return [...this.ents.keys()];
   }
 
-  add(id: string, kind: ModelKind, label: string, color: number, height: number, x: number, z: number) {
+  add(id: string, kind: ModelKind, label: string, color: number, height: number, x: number, z: number, self = false) {
     const group = new THREE.Group();
     group.position.set(x, 0, z);
 
@@ -303,10 +353,16 @@ export class World {
     hpFill.position.set(0, height + 0.25, 0);
     hpFill.renderOrder = 10;
 
-    group.add(shadow, body, name, hpBack, hpFill);
+    const pose = new THREE.Group().add(body);
+    const pivot = new THREE.Group().add(pose);
+    group.add(shadow, pivot, name, hpBack, hpFill);
     this.scene.add(group);
-    const ent: Ent = { group, body, hpFill, tx: x, tz: z, moving: false };
+    const ent: Ent = {
+      group, pivot, pose, body, hpFill, kind, height, self, mats: [], tx: x, tz: z, moving: false,
+      lx: x, lz: z, walkAmt: 0, phase: Math.random() * 6, atk: Infinity, hit: Infinity, cast: Infinity,
+    };
     this.ents.set(id, ent);
+    this.dress(ent);
     if (kind === 'player') void this.equip(ent, 'wooden_sword', height);
 
     void loadModel(kind).then((model) => {
@@ -317,9 +373,10 @@ export class World {
       obj.scale.setScalar(scale);
       obj.position.y = -box.min.y * scale; // feet on the floor
       const weapon = ent.weapon;
-      group.remove(ent.body);
-      group.add(obj);
+      pose.remove(ent.body);
+      pose.add(obj);
       ent.body = obj;
+      this.dress(ent);
       if (weapon) this.hold(ent, weapon, height);
       if (model.clips.length) {
         ent.mixer = new THREE.AnimationMixer(obj);
@@ -331,6 +388,29 @@ export class World {
         if (walk) ent.walk = ent.mixer.clipAction(walk);
       }
     });
+  }
+
+  /** Gives the body its outline, its through-wall shape and its own materials. */
+  private dress(e: Ent) {
+    const [line, ghost, t] = LOOKS[e.self ? 'self' : e.kind === 'player' ? 'player' : 'mob'];
+    const meshes: THREE.Mesh[] = [];
+    e.body.traverse((o) => { if ((o as THREE.Mesh).isMesh) meshes.push(o as THREE.Mesh); });
+    e.group.updateWorldMatrix(true, true);
+    e.mats.forEach((m) => m.dispose());
+    e.mats = [];
+    const v = new THREE.Vector3();
+    for (const m of meshes) {
+      if (!Array.isArray(m.material)) e.mats.push(m.material = m.material.clone());
+      const skin = (m as THREE.SkinnedMesh).isSkinnedMesh ? (m as THREE.SkinnedMesh) : null;
+      const copy = (material: THREE.Material) => {
+        const c = skin ? new THREE.SkinnedMesh(m.geometry, material) : new THREE.Mesh(m.geometry, material);
+        if (skin) (c as THREE.SkinnedMesh).bind(skin.skeleton, skin.bindMatrix);
+        m.add(c);
+        return c;
+      };
+      copy(outlineMaterial(line, +(t / (m.getWorldScale(v).x || 1)).toPrecision(2)));
+      copy(ghostMaterial(ghost)).renderOrder = -0.5; // after the walls, before any character
+    }
   }
 
   private async equip(ent: Ent, kind: ModelKind, height: number) {
@@ -360,12 +440,104 @@ export class World {
       weapon.position.set((-height * 0.27) / s, (height * 0.42) / s, (height * 0.12) / s);
       weapon.rotation.x = 0.5;
     }
+    weapon.userData.baseX = weapon.rotation.x;
   }
 
-  remove(id: string) {
+  /** `die` plays a short collapse first (monsters only). */
+  remove(id: string, die = false) {
     const e = this.ents.get(id);
-    if (e) this.scene.remove(e.group);
+    if (!e) return;
     this.ents.delete(id);
+    const end = () => e.mats.forEach((m) => m.dispose());
+    if (!die || e.kind === 'player') {
+      this.scene.remove(e.group);
+      return end();
+    }
+    this.fx.push({ obj: e.group, age: 0, ttl: 0.45, end, step: (k) => {
+      e.pose.rotation.x = -1.3 * k; // falls on its back
+      e.group.scale.setScalar(1 - k * k * k);
+    } });
+  }
+
+  private faceTo(e: Ent, id: string) {
+    const p = this.position(id), q = e.group.position;
+    if (p && p !== q) e.pivot.rotation.y = Math.atan2(p.x - q.x, p.z - q.z);
+  }
+
+  /** Swing at `targetId`. */
+  attack(id: string, targetId: string) {
+    const e = this.ents.get(id);
+    if (!e) return;
+    this.faceTo(e, targetId);
+    e.atk = 0;
+  }
+
+  /** Flinch and flash white. */
+  hurt(id: string) {
+    const e = this.ents.get(id);
+    if (e) e.hit = 0;
+  }
+
+  cast(id: string, x: number, z: number) {
+    const e = this.ents.get(id);
+    if (!e) return;
+    const q = e.group.position;
+    if (Math.hypot(x - q.x, z - q.z) > 0.1) e.pivot.rotation.y = Math.atan2(x - q.x, z - q.z);
+    e.cast = 0;
+  }
+
+  private animate(e: Ent, dt: number) {
+    const p = e.group.position, h = e.height;
+    const speed = Math.hypot(p.x - e.lx, p.z - e.lz) / Math.max(dt, 1e-3);
+    e.lx = p.x;
+    e.lz = p.z;
+    e.walkAmt += (Math.min(1, speed / 2) - e.walkAmt) * Math.min(1, dt * 10);
+    e.phase += dt * 11 * e.walkAmt;
+    const w = e.walk ? 0 : e.walkAmt; // a real walk clip replaces the bob
+    let y = Math.abs(Math.sin(e.phase)) * 0.07 * h * w;
+    let z = 0, rx = 0.14 * w, swing = 0, wide = 1;
+    const rz = Math.sin(e.phase) * 0.08 * w;
+    let tall = 1 + Math.sin(this.time * 2.4 + e.phase) * 0.015 * (1 - w); // breathing
+
+    if (e.atk < ATK_S) {
+      const k = e.atk / ATK_S;
+      e.atk += dt;
+      if (k < 0.3) { // wind up
+        const a = k / 0.3;
+        rx -= 0.2 * a;
+        z -= 0.05 * h * a;
+        swing = -0.9 * a;
+      } else { // strike, then recover
+        const b = (k - 0.3) / 0.7, lunge = Math.sin(Math.PI * b);
+        const out = 1 - Math.pow(1 - Math.min(1, b / 0.4), 3);
+        rx += 0.3 * lunge - 0.2 * (1 - b);
+        z += 0.22 * h * lunge - 0.05 * h * (1 - b);
+        swing = (-0.9 + 2.6 * out) * (1 - Math.max(0, b - 0.5) * 2);
+      }
+    }
+    if (e.cast < CAST_S) {
+      const up = Math.sin((Math.PI * e.cast) / CAST_S);
+      e.cast += dt;
+      y += 0.18 * h * up;
+      rx -= 0.15 * up;
+      swing -= 1.2 * up;
+    }
+    if (e.hit < HIT_S) {
+      e.hit += dt;
+      const k = Math.min(1, e.hit / HIT_S), squash = Math.sin(Math.PI * k) * 0.12; // reaches 1, so the flash always ends dark
+      z -= 0.14 * h * (1 - k) * (1 - k);
+      tall -= squash;
+      wide += squash * 0.6;
+      for (const m of e.mats as THREE.MeshStandardMaterial[]) {
+        if (!m.emissive) continue;
+        m.emissive.setScalar(1 - k);
+        m.emissiveIntensity = 0.5;
+      }
+    }
+    e.pose.position.set(0, y, z);
+    e.pose.rotation.set(rx, 0, rz);
+    e.pose.scale.set(wide, tall, wide);
+    if (e.weapon) e.weapon.rotation.x = e.weapon.userData.baseX + swing;
   }
 
   /** `snap` places the character immediately (used for the local, predicted player). */
@@ -390,7 +562,7 @@ export class World {
 
   private face(e: Ent, dx: number, dz: number) {
     const moving = Math.hypot(dx, dz) > 0.002;
-    if (moving) e.body.rotation.y = Math.atan2(dx, dz);
+    if (moving) e.pivot.rotation.y = Math.atan2(dx, dz);
     if (moving !== e.moving && e.walk && e.idle) {
       e.moving = moving;
       const [from, to] = moving ? [e.idle, e.walk] : [e.walk, e.idle];
@@ -462,6 +634,7 @@ export class World {
   // ---------- per frame ----------
 
   update(dt: number, focusId: string | null) {
+    this.time += dt;
     const k = 1 - Math.exp(-14 * dt);
     this.ents.forEach((e) => {
       const p = e.group.position;
@@ -472,6 +645,7 @@ export class World {
         p.z += dz;
       }
       e.mixer?.update(dt);
+      this.animate(e, dt);
     });
 
     for (let i = this.fx.length - 1; i >= 0; i--) {
