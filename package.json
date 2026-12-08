@@ -1,0 +1,12 @@
+{
+  "name": "thailand-leveling",
+  "private": true,
+  "workspaces": ["server", "client"],
+  "scripts": {
+    "dev": "npm run dev -w server & npm run dev -w client; wait",
+    "dev:server": "npm run dev -w server",
+    "dev:client": "npm run dev -w client",
+    "build": "npm run build -w client",
+    "typecheck": "tsc -p server --noEmit && tsc -p client --noEmit"
+  }
+}

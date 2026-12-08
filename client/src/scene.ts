@@ -1,0 +1,393 @@
+// Everything drawn on screen: the fixed isometric camera, the map, characters and effects.
+import * as THREE from 'three';
+import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
+import { clone as cloneSkinned } from 'three/addons/utils/SkeletonUtils.js';
+import { ISO_PITCH, ISO_YAW, type MapDef } from '../../shared/src/index.ts';
+import { MAP_ART, MODEL_URLS } from './art.ts';
+
+export type ModelKind = keyof typeof MODEL_URLS;
+
+const VIEW_HEIGHT = 13; // world units visible from top to bottom of the screen
+const TILE_PX = 32;
+
+interface Ent {
+  group: THREE.Group;
+  body: THREE.Object3D;
+  hpFill: THREE.Sprite;
+  tx: number;
+  tz: number;
+  mixer?: THREE.AnimationMixer;
+  idle?: THREE.AnimationAction;
+  walk?: THREE.AnimationAction;
+  moving: boolean;
+}
+
+interface Fx { obj: THREE.Object3D; age: number; ttl: number; step: (k: number, obj: THREE.Object3D) => void }
+
+const loader = new GLTFLoader();
+const textures = new THREE.TextureLoader();
+const models = new Map<ModelKind, Promise<{ scene: THREE.Object3D; clips: THREE.AnimationClip[] } | null>>();
+
+/** Resolves to null when the file is missing, so callers keep the placeholder shape. */
+function loadModel(kind: ModelKind) {
+  if (!models.has(kind)) {
+    models.set(kind, loader.loadAsync(MODEL_URLS[kind]).then((g) => ({ scene: g.scene, clips: g.animations }), () => null));
+  }
+  return models.get(kind)!;
+}
+
+function textSprite(text: string, color: string, height: number): THREE.Sprite {
+  const c = document.createElement('canvas');
+  const g = c.getContext('2d')!;
+  const font = '600 40px system-ui, "Noto Sans Thai", sans-serif';
+  g.font = font;
+  c.width = Math.ceil(g.measureText(text).width) + 16;
+  c.height = 56;
+  g.font = font;
+  g.textBaseline = 'middle';
+  g.lineWidth = 6;
+  g.strokeStyle = 'rgba(0,0,0,.85)';
+  g.strokeText(text, 8, 28);
+  g.fillStyle = color;
+  g.fillText(text, 8, 28);
+  const tex = new THREE.CanvasTexture(c);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  const s = new THREE.Sprite(new THREE.SpriteMaterial({ map: tex, depthTest: false, transparent: true }));
+  s.scale.set((height * c.width) / c.height, height, 1);
+  s.renderOrder = 10;
+  return s;
+}
+
+function flatSprite(color: number, w: number, h: number): THREE.Sprite {
+  const s = new THREE.Sprite(new THREE.SpriteMaterial({ color, depthTest: false }));
+  s.scale.set(w, h, 1);
+  s.renderOrder = 9;
+  return s;
+}
+
+function drawGrid(map: MapDef, debug: boolean): THREE.CanvasTexture {
+  const c = document.createElement('canvas');
+  c.width = map.w * TILE_PX;
+  c.height = map.h * TILE_PX;
+  const g = c.getContext('2d')!;
+  const floor = map.safe ? ['#2b2d3a', '#30323f'] : ['#1d1830', '#221c38'];
+  map.rows.forEach((row, z) => [...row].forEach((ch, x) => {
+    if (debug) {
+      if (ch !== '#') return;
+      g.fillStyle = 'rgba(255,60,60,.45)';
+    } else if (ch === 'G' || ch === 'X') g.fillStyle = '#7a4dff';
+    else g.fillStyle = ch === '#' ? '#0d0b18' : floor[(x + z) % 2];
+    g.fillRect(x * TILE_PX, z * TILE_PX, TILE_PX, TILE_PX);
+  }));
+  const tex = new THREE.CanvasTexture(c);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.magFilter = THREE.NearestFilter;
+  return tex;
+}
+
+export class World {
+  renderer: THREE.WebGLRenderer;
+  scene = new THREE.Scene();
+  camera = new THREE.OrthographicCamera();
+  private mapGroup = new THREE.Group();
+  private debugGrid?: THREE.Mesh;
+  private ents = new Map<string, Ent>();
+  private fx: Fx[] = [];
+  private focus = new THREE.Vector3();
+  private ring: THREE.Mesh;
+  // Camera axes in world space; fixed because the camera never rotates.
+  private right = new THREE.Vector3();
+  private up = new THREE.Vector3();
+  private fwd = new THREE.Vector3();
+
+  constructor(canvas: HTMLCanvasElement) {
+    this.renderer = new THREE.WebGLRenderer({ canvas, antialias: true });
+    this.renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+    this.scene.background = new THREE.Color(0x0b0a14);
+    this.scene.add(new THREE.HemisphereLight(0xb8b0ff, 0x1a1530, 1.6));
+    const sun = new THREE.DirectionalLight(0xffffff, 1.8);
+    sun.position.set(-3, 8, 5);
+    this.scene.add(sun, this.mapGroup);
+
+    this.camera.position.set(Math.sin(ISO_YAW) * Math.cos(ISO_PITCH), Math.sin(ISO_PITCH), Math.cos(ISO_YAW) * Math.cos(ISO_PITCH)).multiplyScalar(60);
+    this.camera.lookAt(0, 0, 0);
+    this.camera.updateMatrixWorld();
+    this.right.setFromMatrixColumn(this.camera.matrixWorld, 0);
+    this.up.setFromMatrixColumn(this.camera.matrixWorld, 1);
+    this.fwd.setFromMatrixColumn(this.camera.matrixWorld, 2).negate();
+
+    this.ring = new THREE.Mesh(
+      new THREE.RingGeometry(0.55, 0.7, 32).rotateX(-Math.PI / 2),
+      new THREE.MeshBasicMaterial({ color: 0xff5c7a, transparent: true, opacity: 0.9, depthTest: false }),
+    );
+    this.ring.visible = false;
+    this.scene.add(this.ring);
+
+    addEventListener('resize', () => this.resize());
+    this.resize();
+  }
+
+  private resize() {
+    const w = innerWidth, h = innerHeight;
+    this.renderer.setSize(w, h, false);
+    const halfH = VIEW_HEIGHT / 2, halfW = (halfH * w) / h;
+    Object.assign(this.camera, { left: -halfW, right: halfW, top: halfH, bottom: -halfH, near: 0.1, far: 200 });
+    this.camera.updateProjectionMatrix();
+  }
+
+  // ---------- map ----------
+
+  loadMap(map: MapDef) {
+    this.mapGroup.clear();
+    this.ents.forEach((e) => this.scene.remove(e.group));
+    this.ents.clear();
+    this.fx.forEach((f) => this.scene.remove(f.obj));
+    this.fx = [];
+    this.ring.visible = false;
+
+    const flat = (tex: THREE.Texture, y: number, opts: THREE.MeshBasicMaterialParameters = {}) => {
+      const m = new THREE.Mesh(new THREE.PlaneGeometry(map.w, map.h).rotateX(-Math.PI / 2), new THREE.MeshBasicMaterial({ map: tex, ...opts }));
+      m.position.set(map.w / 2, y, map.h / 2);
+      return m;
+    };
+    // Collision overlay for lining art up with the walkable grid. Toggle with the G key.
+    this.debugGrid = flat(drawGrid(map, true), 0.02, { transparent: true, depthTest: false });
+    this.debugGrid.visible = false;
+    this.mapGroup.add(this.debugGrid);
+
+    const art = MAP_ART[map.id];
+    if (art) {
+      textures.load(art.background, (tex) => this.mapGroup.add(this.backgroundQuad(tex, art.pixelsPerUnit, art.originX, art.originY)));
+      art.occluders?.forEach((o) => textures.load(o.image, (tex) => this.mapGroup.add(this.occluder(tex, art.pixelsPerUnit, o.x, o.z))));
+      return;
+    }
+
+    // Placeholder look: checkered floor and plain blocks for walls.
+    this.mapGroup.add(flat(drawGrid(map, false), 0));
+    const cells: [number, number][] = [];
+    map.rows.forEach((row, z) => [...row].forEach((ch, x) => ch === '#' && cells.push([x, z])));
+    const wallH = map.safe ? 2.4 : 1.4;
+    const walls = new THREE.InstancedMesh(new THREE.BoxGeometry(1, wallH, 1), new THREE.MeshToonMaterial({ color: map.safe ? 0x4a4f6a : 0x3a2d5c }), cells.length);
+    const m4 = new THREE.Matrix4();
+    cells.forEach(([x, z], i) => walls.setMatrixAt(i, m4.makeTranslation(x + 0.5, wallH / 2, z + 0.5)));
+    this.mapGroup.add(walls);
+  }
+
+  toggleDebugGrid() {
+    if (this.debugGrid) this.debugGrid.visible = !this.debugGrid.visible;
+  }
+
+  /** Floor point that appears at a picture pixel, given where tile (0,0) is in the picture. */
+  private pixelToFloor(px: number, py: number, ppu: number, ox: number, oy: number): THREE.Vector3 {
+    const sx = (px - ox) / ppu, sy = -(py - oy) / ppu;
+    const t = -(sy * this.up.y) / this.fwd.y; // slide along the view direction until y = 0
+    return new THREE.Vector3().addScaledVector(this.right, sx).addScaledVector(this.up, sy).addScaledVector(this.fwd, t);
+  }
+
+  /** Lays a pre-painted picture on the floor so that, seen through this camera, it looks exactly like the picture. */
+  private backgroundQuad(tex: THREE.Texture, ppu: number, ox: number, oy: number): THREE.Mesh {
+    tex.colorSpace = THREE.SRGBColorSpace;
+    const { width: w, height: h } = tex.image as HTMLImageElement;
+    const corners = [[0, 0], [w, 0], [0, h], [w, h]].map(([x, y]) => this.pixelToFloor(x, y, ppu, ox, oy));
+    const geo = new THREE.BufferGeometry().setFromPoints(corners);
+    geo.setAttribute('uv', new THREE.Float32BufferAttribute([0, 1, 1, 1, 0, 0, 1, 0], 2));
+    geo.setIndex([0, 2, 1, 1, 2, 3]);
+    return new THREE.Mesh(geo, new THREE.MeshBasicMaterial({ map: tex }));
+  }
+
+  /** An upright cut-out standing at (x,z); the depth buffer then hides characters that walk behind it. */
+  private occluder(tex: THREE.Texture, ppu: number, x: number, z: number): THREE.Mesh {
+    tex.colorSpace = THREE.SRGBColorSpace;
+    const { width: w, height: h } = tex.image as HTMLImageElement;
+    const worldH = h / ppu / Math.cos(ISO_PITCH); // undo the camera's vertical squash
+    const m = new THREE.Mesh(new THREE.PlaneGeometry(w / ppu, worldH), new THREE.MeshBasicMaterial({ map: tex, transparent: true, alphaTest: 0.5 }));
+    m.position.set(x, worldH / 2, z);
+    m.rotation.y = ISO_YAW;
+    return m;
+  }
+
+  // ---------- characters ----------
+
+  has(id: string) {
+    return this.ents.has(id);
+  }
+
+  ids() {
+    return [...this.ents.keys()];
+  }
+
+  add(id: string, kind: ModelKind, label: string, color: number, height: number, x: number, z: number) {
+    const group = new THREE.Group();
+    group.position.set(x, 0, z);
+
+    const shadow = new THREE.Mesh(new THREE.CircleGeometry(height * 0.28, 20).rotateX(-Math.PI / 2), new THREE.MeshBasicMaterial({ color: 0, transparent: true, opacity: 0.35 }));
+    shadow.position.y = 0.01;
+
+    // Placeholder: a capsule with a visor so facing is visible.
+    const r = height * 0.2;
+    const body = new THREE.Group();
+    const capsule = new THREE.Mesh(new THREE.CapsuleGeometry(r, height - 2 * r, 4, 12), new THREE.MeshToonMaterial({ color }));
+    capsule.position.y = height / 2;
+    const visor = new THREE.Mesh(new THREE.BoxGeometry(r * 1.2, r * 0.4, r * 0.5), new THREE.MeshBasicMaterial({ color: 0xffffff }));
+    visor.position.set(0, height * 0.78, r * 0.9);
+    body.add(capsule, visor);
+
+    const name = textSprite(label, kind === 'player' ? '#e9e6ff' : '#ffb0b0', 0.42);
+    name.position.y = height + 0.55;
+    const hpBack = flatSprite(0x1c1938, 1.04, 0.13);
+    hpBack.position.y = height + 0.25;
+    const hpFill = flatSprite(kind === 'player' ? 0x5cff9d : 0xff5c7a, 1, 0.09);
+    hpFill.center.set(0, 0.5);
+    hpFill.position.set(0, height + 0.25, 0);
+    hpFill.renderOrder = 10;
+
+    group.add(shadow, body, name, hpBack, hpFill);
+    this.scene.add(group);
+    const ent: Ent = { group, body, hpFill, tx: x, tz: z, moving: false };
+    this.ents.set(id, ent);
+
+    void loadModel(kind).then((model) => {
+      if (!model || this.ents.get(id) !== ent) return;
+      const obj = cloneSkinned(model.scene);
+      const box = new THREE.Box3().setFromObject(obj);
+      const scale = height / (box.max.y - box.min.y || 1);
+      obj.scale.setScalar(scale);
+      obj.position.y = -box.min.y * scale; // feet on the floor
+      group.remove(ent.body);
+      group.add(obj);
+      ent.body = obj;
+      if (model.clips.length) {
+        ent.mixer = new THREE.AnimationMixer(obj);
+        const clip = (re: RegExp) => model.clips.find((c) => re.test(c.name));
+        const idle = clip(/idle|stand/i) ?? model.clips[0];
+        const walk = clip(/walk|run/i);
+        ent.idle = ent.mixer.clipAction(idle);
+        ent.idle.play();
+        if (walk) ent.walk = ent.mixer.clipAction(walk);
+      }
+    });
+  }
+
+  remove(id: string) {
+    const e = this.ents.get(id);
+    if (e) this.scene.remove(e.group);
+    this.ents.delete(id);
+  }
+
+  /** `snap` places the character immediately (used for the local, predicted player). */
+  set(id: string, x: number, z: number, hpRatio: number, snap = false) {
+    const e = this.ents.get(id);
+    if (!e) return;
+    if (snap) {
+      this.face(e, x - e.group.position.x, z - e.group.position.z);
+      e.group.position.set(x, 0, z);
+    }
+    e.tx = x;
+    e.tz = z;
+    // The bar is a camera-facing sprite, so offset its left edge along the camera's right axis.
+    e.hpFill.scale.x = Math.max(0.001, Math.min(1, hpRatio));
+    e.hpFill.position.x = -0.5 * this.right.x;
+    e.hpFill.position.z = -0.5 * this.right.z;
+  }
+
+  position(id: string) {
+    return this.ents.get(id)?.group.position;
+  }
+
+  private face(e: Ent, dx: number, dz: number) {
+    const moving = Math.hypot(dx, dz) > 0.002;
+    if (moving) e.body.rotation.y = Math.atan2(dx, dz);
+    if (moving !== e.moving && e.walk && e.idle) {
+      e.moving = moving;
+      const [from, to] = moving ? [e.idle, e.walk] : [e.walk, e.idle];
+      to.reset().play();
+      from.crossFadeTo(to, 0.15, false);
+    }
+  }
+
+  setTarget(id: string | null) {
+    const p = id ? this.position(id) : null;
+    this.ring.visible = !!p;
+    if (p) this.ring.position.set(p.x, 0.03, p.z);
+  }
+
+  // ---------- effects ----------
+
+  private addFx(obj: THREE.Object3D, ttl: number, step: Fx['step']) {
+    this.scene.add(obj);
+    this.fx.push({ obj, age: 0, ttl, step });
+  }
+
+  floatText(id: string, text: string, color: string, size = 0.5) {
+    const p = this.position(id);
+    if (!p) return;
+    const s = textSprite(text, color, size);
+    s.position.set(p.x + (Math.random() - 0.5) * 0.5, 2, p.z);
+    this.addFx(s, 0.8, (k, o) => {
+      o.position.y = 2 + k * 1.2;
+      (o as THREE.Sprite).material.opacity = 1 - k * k;
+    });
+  }
+
+  /** A ground circle that fills in until the blast lands. */
+  telegraph(x: number, z: number, r: number, ms: number, hostile: boolean) {
+    const color = hostile ? 0xff3344 : 0x9b6bff;
+    const g = new THREE.Group();
+    const edge = new THREE.Mesh(new THREE.RingGeometry(r - 0.08, r, 48).rotateX(-Math.PI / 2), new THREE.MeshBasicMaterial({ color, transparent: true, depthTest: false }));
+    const fill = new THREE.Mesh(new THREE.CircleGeometry(r, 48).rotateX(-Math.PI / 2), new THREE.MeshBasicMaterial({ color, transparent: true, opacity: 0.35, depthTest: false }));
+    g.add(edge, fill);
+    g.position.set(x, 0.03, z);
+    const total = ms / 1000 + 0.25;
+    const landAt = ms / 1000 / total;
+    this.addFx(g, total, (k) => {
+      fill.scale.setScalar(Math.min(1, k / landAt));
+      const flash = k > landAt ? 1 - (k - landAt) / (1 - landAt) : 0;
+      fill.material.opacity = k > landAt ? 0.9 * flash : 0.35;
+      edge.material.opacity = k > landAt ? flash : 1;
+    });
+  }
+
+  // ---------- per frame ----------
+
+  update(dt: number, focusId: string | null) {
+    const k = 1 - Math.exp(-14 * dt);
+    this.ents.forEach((e) => {
+      const p = e.group.position;
+      const dx = (e.tx - p.x) * k, dz = (e.tz - p.z) * k;
+      if (Math.abs(e.tx - p.x) + Math.abs(e.tz - p.z) > 0) {
+        this.face(e, dx, dz);
+        p.x += dx;
+        p.z += dz;
+      }
+      e.mixer?.update(dt);
+    });
+
+    for (let i = this.fx.length - 1; i >= 0; i--) {
+      const f = this.fx[i];
+      f.age += dt;
+      if (f.age >= f.ttl) {
+        this.scene.remove(f.obj);
+        this.fx.splice(i, 1);
+      } else f.step(f.age / f.ttl, f.obj);
+    }
+
+    const p = focusId ? this.position(focusId) : null;
+    if (p) this.focus.copy(p);
+    this.camera.position.copy(this.focus).addScaledVector(this.fwd, -60);
+    this.renderer.render(this.scene, this.camera);
+  }
+
+  // ---------- input helpers ----------
+
+  /** Screen-space stick (x right, y up) to a world direction on the floor. */
+  stickToWorld(x: number, y: number) {
+    return { dx: x * Math.cos(ISO_YAW) - y * Math.sin(ISO_YAW), dz: -x * Math.sin(ISO_YAW) - y * Math.cos(ISO_YAW) };
+  }
+
+  screenToFloor(clientX: number, clientY: number) {
+    const sx = (clientX / innerWidth) * 2 - 1, sy = -(clientY / innerHeight) * 2 + 1;
+    const o = new THREE.Vector3(sx, sy, -1).unproject(this.camera);
+    const t = -o.y / this.fwd.y;
+    return { x: o.x + this.fwd.x * t, z: o.z + this.fwd.z * t };
+  }
+}
