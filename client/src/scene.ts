@@ -183,22 +183,33 @@ export class World {
     this.debugGrid.visible = false;
     this.mapGroup.add(this.debugGrid);
 
+    const cells: [number, number][] = [];
+    map.rows.forEach((row, z) => [...row].forEach((ch, x) => ch === '#' && cells.push([x, z])));
+    const wallBlocks = (h: number, material: THREE.Material) => {
+      const walls = new THREE.InstancedMesh(new THREE.BoxGeometry(1, h, 1), material, cells.length);
+      const m4 = new THREE.Matrix4();
+      cells.forEach(([x, z], i) => walls.setMatrixAt(i, m4.makeTranslation(x + 0.5, h / 2, z + 0.5)));
+      return walls;
+    };
+
     const art = guide ? undefined : MAP_ART[map.id];
     if (art) {
+      this.scene.background = new THREE.Color(0x000000);
       textures.load(art.background, (tex) => this.mapGroup.add(this.backgroundQuad(tex, art.pixelsPerUnit, art.originX, art.originY)));
       art.occluders?.forEach((o) => textures.load(o.image, (tex) => this.mapGroup.add(this.occluder(tex, art.pixelsPerUnit, o.x, o.z))));
+      // The walls are only paint, so draw invisible blocks where they stand: they write depth but no colour,
+      // which hides whatever part of a character is behind a wall.
+      const hidden = wallBlocks(art.wallHeight ?? 1.4, new THREE.MeshBasicMaterial({ colorWrite: false }));
+      hidden.renderOrder = -1;
+      this.mapGroup.add(hidden);
       return;
     }
 
     // Placeholder look: checkered floor and plain blocks for walls.
+    this.scene.background = new THREE.Color(0x0b0a14);
     this.mapGroup.add(flat(drawGrid(map, false, guide), 0));
-    const cells: [number, number][] = [];
-    map.rows.forEach((row, z) => [...row].forEach((ch, x) => ch === '#' && cells.push([x, z])));
     const wallH = guide ? 1.4 : map.safe ? 2.4 : 1.4;
-    const walls = new THREE.InstancedMesh(new THREE.BoxGeometry(1, wallH, 1), new THREE.MeshToonMaterial({ color: guide ? 0x6b6b6b : map.safe ? 0x4a4f6a : 0x3a2d5c }), cells.length);
-    const m4 = new THREE.Matrix4();
-    cells.forEach(([x, z], i) => walls.setMatrixAt(i, m4.makeTranslation(x + 0.5, wallH / 2, z + 0.5)));
-    this.mapGroup.add(walls);
+    this.mapGroup.add(wallBlocks(wallH, new THREE.MeshToonMaterial({ color: guide ? 0x6b6b6b : map.safe ? 0x4a4f6a : 0x3a2d5c })));
   }
 
   toggleDebugGrid() {
@@ -220,7 +231,10 @@ export class World {
     const geo = new THREE.BufferGeometry().setFromPoints(corners);
     geo.setAttribute('uv', new THREE.Float32BufferAttribute([0, 1, 1, 1, 0, 0, 1, 0], 2));
     geo.setIndex([0, 2, 1, 1, 2, 3]);
-    return new THREE.Mesh(geo, new THREE.MeshBasicMaterial({ map: tex }));
+    // Drawn first and without depth, so the invisible wall blocks never hide the picture itself.
+    const mesh = new THREE.Mesh(geo, new THREE.MeshBasicMaterial({ map: tex, depthTest: false, depthWrite: false }));
+    mesh.renderOrder = -2;
+    return mesh;
   }
 
   /** An upright cut-out standing at (x,z); the depth buffer then hides characters that walk behind it. */

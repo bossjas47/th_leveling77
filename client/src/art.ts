@@ -19,8 +19,11 @@ export interface MapArt {
   originY: number;
   /** Cut-outs that characters can walk behind (pillars, trees, roofs). x,z = where the object touches the floor. */
   occluders?: { image: string; x: number; z: number }[];
+  /** Height of the painted walls in world units, so characters are hidden behind them. Default 1.4 (the layout guides). */
+  wallHeight?: number;
 }
 
 export const MAP_ART: Partial<Record<MapId, MapArt>> = {
+  gate_e: { background: '/maps/gate_e.webp', pixelsPerUnit: 67.78, originX: 992.4, originY: 117 },
   // bangkok: { background: '/maps/bangkok.webp', pixelsPerUnit: 64, originX: 1448, originY: 40 },
 };
