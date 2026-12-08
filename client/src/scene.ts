@@ -2,6 +2,7 @@
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { clone as cloneSkinned } from 'three/addons/utils/SkeletonUtils.js';
+import { MeshoptDecoder } from 'three/addons/libs/meshopt_decoder.module.js';
 import { ISO_PITCH, ISO_YAW, type MapDef } from '../../shared/src/index.ts';
 import { MAP_ART, MODEL_URLS } from './art.ts';
 
@@ -14,6 +15,7 @@ interface Ent {
   group: THREE.Group;
   body: THREE.Object3D;
   hpFill: THREE.Sprite;
+  weapon?: THREE.Group;
   tx: number;
   tz: number;
   mixer?: THREE.AnimationMixer;
@@ -24,7 +26,7 @@ interface Ent {
 
 interface Fx { obj: THREE.Object3D; age: number; ttl: number; step: (k: number, obj: THREE.Object3D) => void }
 
-const loader = new GLTFLoader();
+const loader = new GLTFLoader().setMeshoptDecoder(MeshoptDecoder); // files from `npm run optimize` are meshopt-compressed
 const textures = new THREE.TextureLoader();
 const models = new Map<ModelKind, Promise<{ scene: THREE.Object3D; clips: THREE.AnimationClip[] } | null>>();
 
@@ -104,7 +106,7 @@ export class World {
     this.renderer = new THREE.WebGLRenderer({ canvas, antialias: true });
     this.renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
     this.scene.background = new THREE.Color(0x0b0a14);
-    this.scene.add(new THREE.HemisphereLight(0xb8b0ff, 0x1a1530, 1.6));
+    this.scene.add(new THREE.HemisphereLight(0xe6e2ff, 0x4a4470, 1.8));
     const sun = new THREE.DirectionalLight(0xffffff, 1.8);
     sun.position.set(-3, 8, 5);
     this.scene.add(sun, this.mapGroup);
@@ -245,6 +247,7 @@ export class World {
     this.scene.add(group);
     const ent: Ent = { group, body, hpFill, tx: x, tz: z, moving: false };
     this.ents.set(id, ent);
+    if (kind === 'player') void this.equip(ent, 'wooden_sword', height);
 
     void loadModel(kind).then((model) => {
       if (!model || this.ents.get(id) !== ent) return;
@@ -253,9 +256,11 @@ export class World {
       const scale = height / (box.max.y - box.min.y || 1);
       obj.scale.setScalar(scale);
       obj.position.y = -box.min.y * scale; // feet on the floor
+      const weapon = ent.weapon;
       group.remove(ent.body);
       group.add(obj);
       ent.body = obj;
+      if (weapon) this.hold(ent, weapon, height);
       if (model.clips.length) {
         ent.mixer = new THREE.AnimationMixer(obj);
         const clip = (re: RegExp) => model.clips.find((c) => re.test(c.name));
@@ -266,6 +271,35 @@ export class World {
         if (walk) ent.walk = ent.mixer.clipAction(walk);
       }
     });
+  }
+
+  private async equip(ent: Ent, kind: ModelKind, height: number) {
+    const model = await loadModel(kind);
+    if (!model || !this.scene.getObjectById(ent.group.id)) return;
+    const obj = model.scene.clone();
+    const box = new THREE.Box3().setFromObject(obj);
+    // Weapons are modelled blade-up; put the bottom of the grip at the origin and size it to the holder.
+    obj.position.set(-(box.min.x + box.max.x) / 2, -box.min.y - (box.max.y - box.min.y) * 0.12, -(box.min.z + box.max.z) / 2);
+    const weapon = new THREE.Group().add(obj);
+    weapon.userData.length = (height * 0.62) / (box.max.y - box.min.y || 1);
+    this.hold(ent, weapon, height);
+  }
+
+  /** Puts the weapon in the right hand bone when the body has one, otherwise beside the body. */
+  private hold(ent: Ent, weapon: THREE.Group, height: number) {
+    ent.weapon = weapon;
+    let hand: THREE.Object3D | undefined;
+    ent.body.traverse((o) => { if (!hand && (o as THREE.Bone).isBone && /right.?hand$/i.test(o.name)) hand = o; });
+    const parent = hand ?? ent.body;
+    parent.add(weapon);
+    parent.updateWorldMatrix(true, false);
+    const s = parent.getWorldScale(new THREE.Vector3()).x || 1; // cancel the parent's scale
+    weapon.scale.setScalar(weapon.userData.length / s);
+    if (hand) weapon.position.set(0, 0, 0);
+    else {
+      weapon.position.set((-height * 0.27) / s, (height * 0.42) / s, (height * 0.12) / s);
+      weapon.rotation.x = 0.5;
+    }
   }
 
   remove(id: string) {

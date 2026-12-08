@@ -22,8 +22,16 @@ neutral grey background, no weapon in hand, no base, no text
 
 หลังปั้น ก่อนวางไฟล์:
 
-1. **ลดโพลิกอน** ใน Blender (Modifier → Decimate): ตัวเอกและบอส ~15,000 สามเหลี่ยม, goblin ~6,000 (ในจอมี goblin หลายตัว)
-2. **ย่อ texture** เหลือ 1024×1024
+1. **ย่อไฟล์** ไฟล์ดิบจาก Tripo หนักราว 30 MB และมีสามเหลี่ยมนับล้าน ห้ามวางลงเกมตรง ๆ ให้รัน:
+
+   ```bash
+   npm run optimize -- <ไฟล์ดิบ.glb> <ชื่อ> --tris <จำนวนสามเหลี่ยม>
+   ```
+
+   คำสั่งนี้ลดโพลิกอน ย่อ texture เป็น WebP 512px บีบอัด แล้วบันทึกที่ `client/public/models/<ชื่อ>.glb`
+   เป้าที่แนะนำ: ตัวเอกและบอส `--tris 10000`, มอนทั่วไป `--tris 4000`, อาวุธ `--tris 3000`
+   (ดาบไม้: 1,062,508 สามเหลี่ยม 30.84 MB → 3,000 สามเหลี่ยม 0.06 MB)
+2. ตัวละครที่จะใส่กระดูก ให้ใส่กระดูกก่อนแล้วค่อยย่อไฟล์เป็นขั้นสุดท้าย
 3. **ใส่กระดูกและท่า** (ไม่ใส่ก็ได้ ตัวจะเลื่อนไปทั้งท่ายืน): อัปโหลดเข้า Mixamo → Auto-Rig → ดาวน์โหลดท่า Idle และ Walking → รวมใน Blender ตั้งชื่อคลิปให้มีคำว่า `idle` และ `walk` (เกมหาคลิปจากชื่อ)
 4. Export เป็น **glTF Binary (.glb)** ให้ตัวหันไปทาง +Z ไม่ต้องสนขนาด เกมปรับความสูงให้เอง (ผู้เล่น 1.8, goblin 1.2, บอส 2.6 หน่วย)
 
@@ -66,3 +74,15 @@ export const MAP_ART = {
 ### ของที่ตัวละครเดินหลังได้ (เสา ต้นไม้ หลังคา)
 
 ตัดวัตถุนั้นเป็น PNG พื้นใส แล้วเพิ่ม `occluders: [{ image: '/maps/pillar.png', x: 12.5, z: 8.5 }]` โดย `x,z` คือช่องที่ฐานวัตถุแตะพื้น (กลางขอบล่างของภาพ) ส่วนนี้เขียนไว้แล้วแต่ยังไม่ได้ทดสอบกับภาพจริง
+
+## อาวุธ
+
+ปั้นเป็นชิ้นเดียว ใบชี้ขึ้น ด้ามอยู่ล่าง (ดู prompt ดาบไม้ด้านล่าง) ไม่ต้องใส่กระดูก เกมวางอาวุธไว้ในมือขวาให้เอง: ถ้าตัวละครมีกระดูกชื่อลงท้าย `RightHand` (แบบ Mixamo) จะติดกับกระดูกนั้น ถ้าไม่มีจะวางข้างลำตัว ตอนนี้ผู้เล่นทุกคนถือ `wooden_sword.glb`
+
+```
+short wooden training sword, single object, straight blade pointing up, simple cord-wrapped grip,
+worn oak wood with small chips, anime cel-shaded, dark moody palette, clean flat shading,
+bold outlines, stylized low-poly game asset, neutral grey background
+```
+
+ช่อง negative_prompt (แยกช่อง อย่าพิมพ์ต่อท้าย prompt): `hand, character, base, pedestal, stand, scabbard, text`

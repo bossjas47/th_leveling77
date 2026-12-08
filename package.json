@@ -1,12 +1,23 @@
 {
   "name": "thailand-leveling",
   "private": true,
-  "workspaces": ["server", "client"],
+  "workspaces": [
+    "server",
+    "client"
+  ],
   "scripts": {
     "dev": "npm run dev -w server & npm run dev -w client; wait",
     "dev:server": "npm run dev -w server",
     "dev:client": "npm run dev -w client",
     "build": "npm run build -w client",
-    "typecheck": "tsc -p server --noEmit && tsc -p client --noEmit"
+    "typecheck": "tsc -p server --noEmit && tsc -p client --noEmit",
+    "optimize": "node tools/optimize.mjs"
+  },
+  "devDependencies": {
+    "@gltf-transform/core": "^4.5.1",
+    "@gltf-transform/extensions": "^4.5.1",
+    "@gltf-transform/functions": "^4.5.1",
+    "meshoptimizer": "^1.3.0",
+    "sharp": "^0.35.6"
   }
 }

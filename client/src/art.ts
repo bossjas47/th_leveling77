@@ -6,6 +6,7 @@ export const MODEL_URLS = {
   player: '/models/player.glb',
   goblin: '/models/goblin.glb',
   goblin_boss: '/models/goblin_boss.glb',
+  wooden_sword: '/models/wooden_sword.glb',
 };
 
 export interface MapArt {
